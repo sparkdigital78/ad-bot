@@ -60,10 +60,45 @@ ACCOUNTS = [{"id": i + 1, "email": email, "password": email_password} for i, ema
 TARGET_BATCH_SIZE = 15
 
 
+def handle_checkin_and_click_earn_credits(page):
+    """Claims Daily Check-in if available AND clicks the 'Earn Credits' link inside the modal."""
+    try:
+        clicked_earn = page.evaluate("""() => {
+            const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"], [class*="overlay"]'));
+            let navigated = false;
+            modals.forEach(m => {
+                if (m.textContent && m.textContent.includes('Daily check-in')) {
+                    const checkInBtn = Array.from(m.querySelectorAll('button, div[role="button"], span')).find(
+                        b => b.textContent && b.textContent.trim().toLowerCase() === 'check in'
+                    );
+                    if (checkInBtn && !checkInBtn.disabled) {
+                        checkInBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                    }
+                    // Look for 'Earn Credits' link right below Check in ("Want more 10 credits? Earn Credits")
+                    const earnLink = Array.from(m.querySelectorAll('a, span, button, div')).find(
+                        el => el.children.length === 0 && (el.textContent || '').trim() === 'Earn Credits'
+                    );
+                    if (earnLink) {
+                        earnLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                        navigated = true;
+                    }
+                }
+            });
+            return navigated;
+        }""")
+        if clicked_earn:
+            print("--> [NAVIGATION] Clicked 'Earn Credits' link directly inside Daily Check-in modal!")
+            page.wait_for_timeout(2500)
+            return True
+    except Exception as e:
+        print(f"--> [CHECK-IN LINK] Notice: {e}")
+    return False
+
+
 def dismiss_all_modals_and_checkin(page):
     """Handles daily check-in and forcefully removes blocking overlays except active login."""
     try:
-        page.wait_for_timeout(600)
+        page.wait_for_timeout(500)
         page.evaluate("""() => {
             const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"], [class*="overlay"]'));
             modals.forEach(m => {
@@ -100,7 +135,7 @@ def dismiss_all_modals_and_checkin(page):
 
 
 def purge_popups(page):
-    """Dismisses side banner overlays, promo cards (like HappyWan), and unwanted popups."""
+    """Dismisses side banner overlays, bottom-right promo cards (Nano Banana 3), and unwanted popups."""
     try:
         page.evaluate("""() => {
             const dialogs = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"]'));
@@ -208,37 +243,96 @@ def open_login_modal(page):
 
 
 def ensure_on_earn_credits_page(page):
-    """Ensures the browser is actually on /earn-credits after post-login homepage redirects."""
-    for attempt in range(3):
-        dismiss_all_modals_and_checkin(page)
-        purge_popups(page)
-
-        has_task_card = page.evaluate("""() => {
-            return document.body && document.body.innerText.includes('Watch ad to earn credits');
-        }""")
-
-        if "/earn-credits" in page.url and has_task_card:
-            return True
-
-        print(f"--> [NAVIGATION] Redirected off earn-credits (current URL: {page.url}). Navigating to /earn-credits (attempt {attempt + 1}/3)...")
-        page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
-        page.wait_for_timeout(2500)
-        dismiss_all_modals_and_checkin(page)
-        purge_popups(page)
-
-        # Fallback: click 'Earn Credits' link in header/dropdown if direct URL redirected
+    """Navigates from /dashboard or homepage to /earn-credits using SPA links (avoiding full-reload logout)."""
+    for attempt in range(4):
+        # First check if we are already on the task page
         has_task_card = page.evaluate("""() => {
             return document.body && document.body.innerText.includes('Watch ad to earn credits');
         }""")
         if has_task_card:
+            dismiss_all_modals_and_checkin(page)
+            purge_popups(page)
             return True
 
-        page.evaluate("""() => {
-            const links = Array.from(document.querySelectorAll('a, button, div, span'));
-            const earnLink = links.find(el => (el.textContent || '').trim() === 'Earn Credits');
-            if (earnLink) earnLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        # Check if Daily Check-in modal is open and click its 'Earn Credits' link
+        if handle_checkin_and_click_earn_credits(page):
+            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
+                return True
+
+        dismiss_all_modals_and_checkin(page)
+        purge_popups(page)
+
+        print(f"--> [NAVIGATION] Current URL: {page.url}. Searching UI links for Earn Credits (attempt {attempt + 1}/4)...")
+
+        # Method 1: Click any 'Earn Credits' or 'Free Credits' link/button in left sidebar or page
+        clicked_link = page.evaluate("""() => {
+            const els = Array.from(document.querySelectorAll('a, button, div, span'));
+            const target = els.find(el => {
+                const txt = (el.textContent || '').trim().toLowerCase();
+                return txt === 'earn credits' || txt === 'free credits' || (el.href && el.href.includes('earn-credits'));
+            });
+            if (target) {
+                target.scrollIntoView({ block: 'center' });
+                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                return true;
+            }
+            return false;
         }""")
-        page.wait_for_timeout(2500)
+
+        if clicked_link:
+            page.wait_for_timeout(2500)
+            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
+                return True
+
+        # Method 2: Open top-right profile avatar dropdown and click 'Earn Credits' / 'Credit Details'
+        avatar_coords = page.evaluate("""() => {
+            const els = Array.from(document.querySelectorAll('header *, nav *, div, button, img, span'));
+            const candidates = els.filter(el => {
+                const r = el.getBoundingClientRect();
+                return r.width >= 26 && r.width <= 55 &&
+                       r.height >= 26 && r.height <= 55 &&
+                       r.left > 1800 && r.top < 120;
+            });
+            if (candidates.length > 0) {
+                candidates.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
+                const r = candidates[0].getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }
+            return null;
+        }""")
+
+        if avatar_coords:
+            page.mouse.click(avatar_coords["x"], avatar_coords["y"])
+        else:
+            page.mouse.click(1885, 78)
+
+        page.wait_for_timeout(1500)
+        clicked_dropdown = page.evaluate("""() => {
+            const els = Array.from(document.querySelectorAll('a, button, div, span'));
+            const target = els.find(el => {
+                const txt = (el.textContent || '').trim().toLowerCase();
+                return txt === 'earn credits' || txt === 'get free credits' || txt === 'free credits';
+            });
+            if (target) {
+                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                return true;
+            }
+            return false;
+        }""")
+        if clicked_dropdown:
+            page.wait_for_timeout(2500)
+            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
+                return True
+
+        # Method 3: Client-side SPA route push to /earn-credits (preserves auth state without full reload)
+        page.evaluate("""() => {
+            const link = document.createElement('a');
+            link.href = '/earn-credits';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        }""")
+        page.wait_for_timeout(3000)
 
     return page.evaluate("""() => document.body && document.body.innerText.includes('Watch ad to earn credits')""")
 
@@ -438,8 +532,8 @@ def process_single_account(page, account):
     password = account["password"]
 
     print(f"--- Logging into: {email} ---")
-    page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
-    page.wait_for_timeout(1500)
+    page.goto("https://easemate.ai/", wait_until="domcontentloaded", timeout=25000)
+    page.wait_for_timeout(2000)
 
     if not open_login_modal(page):
         print(f"[{email}] ERROR: Could not open login modal.")
@@ -455,10 +549,7 @@ def process_single_account(page, account):
     page.get_by_role("button", name="Log in").last.click()
     page.wait_for_timeout(4000)
 
-    # Clear post-login modals (Daily Check-in & HappyWan promo) and return to /earn-credits
-    dismiss_all_modals_and_checkin(page)
-    purge_popups(page)
-
+    # First try clicking 'Earn Credits' directly inside the Daily Check-in popup before dismissing it
     if not ensure_on_earn_credits_page(page):
         print(f"[{email}] ERROR: Could not load /earn-credits task list after login.")
         return "ERROR"
@@ -486,11 +577,8 @@ def process_single_account(page, account):
             ad_started = True
             break
         
-        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading /earn-credits to retry...")
-        page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
-        page.wait_for_timeout(2500)
-        dismiss_all_modals_and_checkin(page)
-        purge_popups(page)
+        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Re-checking /earn-credits...")
+        ensure_on_earn_credits_page(page)
         page.mouse.wheel(0, 400)
 
     if not ad_started:
