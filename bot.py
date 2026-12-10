@@ -61,43 +61,46 @@ TARGET_BATCH_SIZE = 15
 
 
 def dismiss_all_modals_and_checkin(page):
-    """Handles daily check-in and forcefully removes initial blocking overlays."""
+    """Handles daily check-in and forcefully removes blocking overlays except active login."""
     try:
-        page.wait_for_timeout(800)
+        page.wait_for_timeout(600)
         page.evaluate("""() => {
             const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"], [class*="overlay"]'));
             modals.forEach(m => {
+                const isLogin = m.querySelector('input[type="email"], input[placeholder*="email" i]') || 
+                                (m.textContent && m.textContent.includes('Sign in to EaseMate'));
+                if (isLogin) return;
+
                 if (m.textContent && m.textContent.includes('Daily check-in')) {
                     const checkInBtn = Array.from(m.querySelectorAll('button, div[role="button"], span')).find(
                         b => b.textContent && b.textContent.trim().toLowerCase() === 'check in'
                     );
                     if (checkInBtn && !checkInBtn.disabled) {
-                        try { checkInBtn.click(); } catch(e) {}
+                        checkInBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                     }
-                    const closeBtn = m.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
-                    if (closeBtn) {
-                        try { closeBtn.click(); } catch(e) {}
-                    }
-                    try { m.remove(); } catch(e) {}
                 }
+                const closeBtn = m.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
+                if (closeBtn) {
+                    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                }
+                try { m.remove(); } catch(e) {}
             });
             const backdrops = document.querySelectorAll('[class*="backdrop"], [class*="mask"], [class*="modal-backdrop"]');
-            backdrops.forEach(b => { try { b.remove(); } catch(e) {} });
+            backdrops.forEach(b => {
+                if (!document.querySelector('input[placeholder*="email" i]')) {
+                    try { b.remove(); } catch(e) {}
+                }
+            });
         }""")
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(400)
+        if not page.locator("input[placeholder='Enter your email address']").is_visible():
+            page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
     except Exception as e:
         print(f"--> [POPUP DISMISS] Notice: {e}")
 
 
 def purge_popups(page):
-    """Dismisses side banner overlays, promo cards, and unwanted popups."""
-    try:
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
-    except Exception:
-        pass
-
+    """Dismisses side banner overlays, promo cards (like HappyWan), and unwanted popups."""
     try:
         page.evaluate("""() => {
             const dialogs = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"]'));
@@ -107,7 +110,7 @@ def purge_popups(page):
                 if (!isLogin) {
                     const closeBtn = d.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
                     if (closeBtn) {
-                        try { closeBtn.click(); } catch(e) {}
+                        closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                     }
                     try { d.remove(); } catch(e) {}
                 }
@@ -142,7 +145,6 @@ def force_unpause_videos(page):
 def check_daily_limit_reached(page):
     """Checks for limit message anywhere in DOM or active toast banners."""
     try:
-        # Check via JS DOM scan across all visible elements and toast popups
         has_limit_toast = page.evaluate("""() => {
             const searchText = 'used all your ad watch opportunities';
             const elements = Array.from(document.querySelectorAll('*'));
@@ -157,7 +159,6 @@ def check_daily_limit_reached(page):
         if has_limit_toast:
             return True
 
-        # Fallback iframe check
         limit_text = "used all your ad watch opportunities"
         for frame in page.frames:
             element = frame.get_by_text(limit_text, exact=False)
@@ -184,7 +185,7 @@ def open_login_modal(page):
                     const txt = (el.textContent || '').trim();
                     return txt === 'Log in' || txt === 'Log In' || txt === 'Sign in' || txt === 'Sign In';
                 });
-                if (loginEl) loginEl.click();
+                if (loginEl) loginEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             }""")
             
             page.wait_for_timeout(1500)
@@ -206,6 +207,42 @@ def open_login_modal(page):
     return False
 
 
+def ensure_on_earn_credits_page(page):
+    """Ensures the browser is actually on /earn-credits after post-login homepage redirects."""
+    for attempt in range(3):
+        dismiss_all_modals_and_checkin(page)
+        purge_popups(page)
+
+        has_task_card = page.evaluate("""() => {
+            return document.body && document.body.innerText.includes('Watch ad to earn credits');
+        }""")
+
+        if "/earn-credits" in page.url and has_task_card:
+            return True
+
+        print(f"--> [NAVIGATION] Redirected off earn-credits (current URL: {page.url}). Navigating to /earn-credits (attempt {attempt + 1}/3)...")
+        page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
+        page.wait_for_timeout(2500)
+        dismiss_all_modals_and_checkin(page)
+        purge_popups(page)
+
+        # Fallback: click 'Earn Credits' link in header/dropdown if direct URL redirected
+        has_task_card = page.evaluate("""() => {
+            return document.body && document.body.innerText.includes('Watch ad to earn credits');
+        }""")
+        if has_task_card:
+            return True
+
+        page.evaluate("""() => {
+            const links = Array.from(document.querySelectorAll('a, button, div, span'));
+            const earnLink = links.find(el => (el.textContent || '').trim() === 'Earn Credits');
+            if (earnLink) earnLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        }""")
+        page.wait_for_timeout(2500)
+
+    return page.evaluate("""() => document.body && document.body.innerText.includes('Watch ad to earn credits')""")
+
+
 def click_close_button(page):
     print("--> Waiting for Ad 'Close' button to appear...")
 
@@ -220,7 +257,7 @@ def click_close_button(page):
                 if (text === 'Close' || text === 'close' || text === '×') {
                     const rect = el.getBoundingClientRect();
                     if (rect.width > 0 && rect.height > 0) {
-                        el.click();
+                        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                         return true;
                     }
                 }
@@ -283,7 +320,7 @@ def click_ok_button(page):
                     for (let btn of buttons) {
                         const txt = btn.textContent ? btn.textContent.trim().toLowerCase() : '';
                         if ((txt === 'ok' || txt === 'claim' || txt === 'confirm' || txt === 'got it') && btn.offsetWidth > 0 && btn.offsetHeight > 0) {
-                            btn.click();
+                            btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                             return true;
                         }
                     }
@@ -357,7 +394,7 @@ def click_watch_ad(page):
                 el => el.textContent && el.textContent.trim().toLowerCase() === 'go now'
             );
             if (btn) {
-                btn.click();
+                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
                 return true;
             }
             return false;
@@ -366,7 +403,6 @@ def click_watch_ad(page):
         if clicked:
             print("--> [CLICK] Watch Ad 'Go Now' clicked successfully via JavaScript!")
 
-        # Check for limit toast notification immediately after clicking Go Now
         page.wait_for_timeout(1500)
         if check_daily_limit_reached(page):
             return "LIMIT_REACHED"
@@ -402,7 +438,7 @@ def process_single_account(page, account):
     password = account["password"]
 
     print(f"--- Logging into: {email} ---")
-    page.goto("https://easemate.ai/earn-credits", wait_until="load")
+    page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
     page.wait_for_timeout(1500)
 
     if not open_login_modal(page):
@@ -411,18 +447,23 @@ def process_single_account(page, account):
 
     page.wait_for_selector("input[placeholder='Enter your email address']", timeout=10000)
     page.fill("input[placeholder='Enter your email address']", email)
-    page.wait_for_timeout(800)
+    page.wait_for_timeout(600)
 
     page.fill("input[placeholder='Enter your Password']", password)
-    page.wait_for_timeout(800)
+    page.wait_for_timeout(600)
 
     page.get_by_role("button", name="Log in").last.click()
     page.wait_for_timeout(4000)
 
+    # Clear post-login modals (Daily Check-in & HappyWan promo) and return to /earn-credits
     dismiss_all_modals_and_checkin(page)
     purge_popups(page)
 
-    page.mouse.wheel(0, 500)
+    if not ensure_on_earn_credits_page(page):
+        print(f"[{email}] ERROR: Could not load /earn-credits task list after login.")
+        return "ERROR"
+
+    page.mouse.wheel(0, 400)
     page.wait_for_timeout(1000)
 
     if check_daily_limit_reached(page):
@@ -445,11 +486,12 @@ def process_single_account(page, account):
             ad_started = True
             break
         
-        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading page to retry...")
-        page.goto("https://easemate.ai/earn-credits", wait_until="load")
+        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading /earn-credits to retry...")
+        page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=25000)
         page.wait_for_timeout(2500)
         dismiss_all_modals_and_checkin(page)
-        page.mouse.wheel(0, 500)
+        purge_popups(page)
+        page.mouse.wheel(0, 400)
 
     if not ad_started:
         print(f"[{email}] ERROR: Ad network served no ad for this account. Skipping to next account...")
