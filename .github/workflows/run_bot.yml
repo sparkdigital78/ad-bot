@@ -7,6 +7,9 @@ on:
         description: 'Number of parallel shards (Enter any number from 1 to 20)'
         required: true
         default: '3'
+  schedule:
+    # 10:00 PM IST (UTC+5:30) = 16:30 UTC
+    - cron: '30 16 * * *'
 
 permissions: write-all
 
@@ -22,13 +25,17 @@ jobs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - id: set-matrix
+        env:
+          INPUT_SHARDS_COUNT: ${{ github.event.inputs.shards_count }}
         run: |
-          RAW_COUNT="${{ github.event.inputs.shards_count }}"
-          # Fallback to 16 if empty or non-numeric
-          if ! [[ "$RAW_COUNT" =~ ^[0-9]+$ ]]; then
+          RAW_COUNT="$INPUT_SHARDS_COUNT"
+          # Scheduled runs have no workflow_dispatch input; default to 3 (or 16 if preferred)
+          if [ -z "$RAW_COUNT" ]; then
+            RAW_COUNT=3
+          elif ! [[ "$RAW_COUNT" =~ ^[0-9]+$ ]]; then
             RAW_COUNT=16
           fi
-          
+
           # Clamp range strictly between 1 and 20
           if [ "$RAW_COUNT" -lt 1 ]; then
             COUNT=1
@@ -39,7 +46,7 @@ jobs:
           fi
 
           SHARDS=$(python3 -c "import json; print(json.dumps(list(range(1, $COUNT + 1))))")
-          echo "matrix={\"shard\":$SHARDS, \"total_shards\":[$COUNT]}" >> $GITHUB_OUTPUT
+          echo "matrix={\"shard\":$SHARDS,\"total_shards\":[$COUNT]}" >> "$GITHUB_OUTPUT"
 
   run-automation:
     needs: setup-matrix
@@ -78,17 +85,18 @@ jobs:
         run: |
           Xvfb :99 -screen 0 1920x1080x24 &
           export DISPLAY=:99
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
           sleep 2
-          
+
           x11vnc -display :99 -forever -shared -rfbport 5900 -nopw &
           sleep 2
-          
+
           /usr/share/novnc/utils/novnc_proxy --vnc localhost:5900 --listen 6080 &
           sleep 3
-          
+
           lt --port 6080 > lt.log 2>&1 &
           sleep 5
-          
+
           TUNNEL_URL=$(grep -o 'https://[^" ]*' lt.log | head -n 1)
           echo "=========================================================="
           echo "LIVE STREAM URL (SHARD ${{ matrix.shard }}/${{ matrix.total_shards }}):"
