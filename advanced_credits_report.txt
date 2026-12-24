@@ -1,7 +1,7 @@
 CREDITS    | EMAIL
 -------------------------------------------------------
 540        | dwishasethi@gmail.com
-514        | sethidwisha@gmail.com
+109        | sethidwisha@gmail.com
 550        | dwishasethi16@gmail.com
 624        | sarvaiyac@gmail.com
 605        | chetan.sarvaiya@0xblock.co
@@ -12,6 +12,6 @@ CREDITS    | EMAIL
 578        | sparkdigital78@gmail.com
 592        | anilbhaisarvaiya4@gmail.com
 390        | sarvaiyarahul1989@gmail.com
-540        | chetanoofmedia@gmail.com
+15         | chetanoofmedia@gmail.com
 575        | mansisarvaiya76@gmail.com
-430        | sarvaiyamansi2026@gmail.com
+25         | sarvaiyamansi2026@gmail.com
