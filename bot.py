@@ -5,9 +5,6 @@ import sys
 import random
 from playwright.sync_api import sync_playwright
 
-# Ensure video output directory exists immediately at startup
-os.makedirs("videos", exist_ok=True)
-
 current_context = None
 
 
@@ -56,98 +53,31 @@ if not SHARD_ASSIGNED_EMAILS:
     print(f"--> [SHARD {shard_index}] No accounts assigned to this worker. Exiting cleanly...")
     sys.exit(0)
 
+# STAGGER STARTUP: Prevent all 20 workers from hitting login at the exact same second
+startup_delay = (shard_index - 1) * random.randint(3, 7)
+print(f"--> [STAGGER] Shard {shard_index} sleeping for {startup_delay}s to stagger initial logins...")
+time.sleep(startup_delay)
+
 ACCOUNTS = [{"id": i + 1, "email": email, "password": email_password} for i, email in enumerate(SHARD_ASSIGNED_EMAILS)]
 TARGET_BATCH_SIZE = 15
 
 
-def handle_checkin_and_click_earn_credits(page):
-    """Claims Daily Check-in if available AND clicks the 'Earn Credits' link inside the modal."""
-    try:
-        clicked_earn = page.evaluate("""() => {
-            const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"], [class*="overlay"]'));
-            let navigated = false;
-            modals.forEach(m => {
-                if (m.textContent && m.textContent.includes('Daily check-in')) {
-                    const checkInBtn = Array.from(m.querySelectorAll('button, div[role="button"], span')).find(
-                        b => b.textContent && b.textContent.trim().toLowerCase() === 'check in'
-                    );
-                    if (checkInBtn && !checkInBtn.disabled) {
-                        checkInBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                    }
-                    // Look for 'Earn Credits' link right below Check in ("Want more 10 credits? Earn Credits")
-                    const earnLink = Array.from(m.querySelectorAll('a, span, button, div')).find(
-                        el => el.children.length === 0 && (el.textContent || '').trim() === 'Earn Credits'
-                    );
-                    if (earnLink) {
-                        earnLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                        navigated = true;
-                    }
-                }
-            });
-            return navigated;
-        }""")
-        if clicked_earn:
-            print("--> [NAVIGATION] Clicked 'Earn Credits' link directly inside Daily Check-in modal!")
-            page.wait_for_timeout(2500)
-            return True
-    except Exception as e:
-        print(f"--> [CHECK-IN LINK] Notice: {e}")
-    return False
-
-
-def dismiss_all_modals_and_checkin(page):
-    """Handles daily check-in and forcefully removes blocking overlays except active login."""
-    try:
-        page.wait_for_timeout(500)
-        page.evaluate("""() => {
-            const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"], [class*="overlay"]'));
-            modals.forEach(m => {
-                const isLogin = m.querySelector('input[type="email"], input[placeholder*="email" i]') || 
-                                (m.textContent && m.textContent.includes('Sign in to EaseMate'));
-                if (isLogin) return;
-
-                if (m.textContent && m.textContent.includes('Daily check-in')) {
-                    const checkInBtn = Array.from(m.querySelectorAll('button, div[role="button"], span')).find(
-                        b => b.textContent && b.textContent.trim().toLowerCase() === 'check in'
-                    );
-                    if (checkInBtn && !checkInBtn.disabled) {
-                        checkInBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                    }
-                }
-                const closeBtn = m.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
-                if (closeBtn) {
-                    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                }
-                try { m.remove(); } catch(e) {}
-            });
-            const backdrops = document.querySelectorAll('[class*="backdrop"], [class*="mask"], [class*="modal-backdrop"]');
-            backdrops.forEach(b => {
-                if (!document.querySelector('input[placeholder*="email" i]')) {
-                    try { b.remove(); } catch(e) {}
-                }
-            });
-        }""")
-        if not page.locator("input[placeholder='Enter your email address']").is_visible():
-            page.keyboard.press("Escape")
-        page.wait_for_timeout(300)
-    except Exception as e:
-        print(f"--> [POPUP DISMISS] Notice: {e}")
-
-
 def purge_popups(page):
-    """Dismisses side banner overlays, bottom-right promo cards (Nano Banana 3), and unwanted popups."""
+    try:
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+    except Exception:
+        pass
+
     try:
         page.evaluate("""() => {
             const dialogs = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"]'));
             dialogs.forEach(d => {
                 const isLogin = d.querySelector('input[placeholder*="email" i], input[type="email"]') ||
-                                (d.textContent && d.textContent.includes('Sign in'));
+                                (d.textContent && (d.textContent.includes('Sign in') || d.textContent.includes('Continue with Email')));
                 if (!isLogin) {
-                    const closeBtn = d.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
-                    if (closeBtn) {
-                        closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                    }
-                    try { d.remove(); } catch(e) {}
+                    const closeBtn = d.querySelector('button[aria-label*="close" i], [class*="close"], button:has(svg)');
+                    if (closeBtn) closeBtn.click();
                 }
             });
         }""")
@@ -165,7 +95,9 @@ def force_unpause_videos(page):
                     v.play().catch(e => {});
                 });
             }
+
             playAllVideos(document);
+
             const iframes = document.querySelectorAll('iframe');
             iframes.forEach(f => {
                 try {
@@ -178,23 +110,8 @@ def force_unpause_videos(page):
 
 
 def check_daily_limit_reached(page):
-    """Checks for limit message anywhere in DOM or active toast banners."""
     try:
-        has_limit_toast = page.evaluate("""() => {
-            const searchText = 'used all your ad watch opportunities';
-            const elements = Array.from(document.querySelectorAll('*'));
-            for (let el of elements) {
-                const text = (el.textContent || '').toLowerCase();
-                if (text.includes(searchText)) {
-                    return true;
-                }
-            }
-            return false;
-        }""")
-        if has_limit_toast:
-            return True
-
-        limit_text = "used all your ad watch opportunities"
+        limit_text = "You have used all your ad watch opportunities for today"
         for frame in page.frames:
             element = frame.get_by_text(limit_text, exact=False)
             if element.count() > 0 and element.first.is_visible():
@@ -204,184 +121,84 @@ def check_daily_limit_reached(page):
     return False
 
 
-def open_login_modal(page):
-    """Robust login modal trigger using direct JS evaluate & selector fallbacks."""
-    for attempt in range(4):
-        try:
-            purge_popups(page)
-            dismiss_all_modals_and_checkin(page)
-
-            if page.locator("input[placeholder='Enter your email address']").is_visible():
-                return True
-
-            page.evaluate("""() => {
-                const allElements = Array.from(document.querySelectorAll('button, a, div, span'));
-                const loginEl = allElements.find(el => {
-                    const txt = (el.textContent || '').trim();
-                    return txt === 'Log in' || txt === 'Log In' || txt === 'Sign in' || txt === 'Sign In';
-                });
-                if (loginEl) loginEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-            }""")
-            
-            page.wait_for_timeout(1500)
-
-            try:
-                email_btn = page.locator("text='Continue with Email'")
-                if email_btn.count() > 0 and email_btn.first.is_visible():
-                    email_btn.first.click(force=True)
-                    page.wait_for_timeout(1000)
-            except Exception:
-                pass
-
-            if page.locator("input[placeholder='Enter your email address']").is_visible():
-                return True
-        except Exception as e:
-            print(f"--> [LOGIN OPEN] Attempt {attempt + 1} retry: {e}")
-            page.wait_for_timeout(1000)
-
-    return False
-
-
-def ensure_on_earn_credits_page(page):
-    """Navigates from /dashboard or homepage to /earn-credits using SPA links (avoiding full-reload logout)."""
-    for attempt in range(4):
-        # First check if we are already on the task page
-        has_task_card = page.evaluate("""() => {
-            return document.body && document.body.innerText.includes('Watch ad to earn credits');
-        }""")
-        if has_task_card:
-            dismiss_all_modals_and_checkin(page)
-            purge_popups(page)
-            return True
-
-        # Check if Daily Check-in modal is open and click its 'Earn Credits' link
-        if handle_checkin_and_click_earn_credits(page):
-            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
-                return True
-
-        dismiss_all_modals_and_checkin(page)
-        purge_popups(page)
-
-        print(f"--> [NAVIGATION] Current URL: {page.url}. Searching UI links for Earn Credits (attempt {attempt + 1}/4)...")
-
-        # Method 1: Click any 'Earn Credits' or 'Free Credits' link/button in left sidebar or page
-        clicked_link = page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('a, button, div, span'));
-            const target = els.find(el => {
-                const txt = (el.textContent || '').trim().toLowerCase();
-                return txt === 'earn credits' || txt === 'free credits' || (el.href && el.href.includes('earn-credits'));
-            });
-            if (target) {
-                target.scrollIntoView({ block: 'center' });
-                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                return true;
-            }
-            return false;
-        }""")
-
-        if clicked_link:
-            page.wait_for_timeout(2500)
-            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
-                return True
-
-        # Method 2: Open top-right profile avatar dropdown and click 'Earn Credits' / 'Credit Details'
-        avatar_coords = page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('header *, nav *, div, button, img, span'));
-            const candidates = els.filter(el => {
-                const r = el.getBoundingClientRect();
-                return r.width >= 26 && r.width <= 55 &&
-                       r.height >= 26 && r.height <= 55 &&
-                       r.left > 1800 && r.top < 120;
-            });
-            if (candidates.length > 0) {
-                candidates.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
-                const r = candidates[0].getBoundingClientRect();
-                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-            }
-            return null;
-        }""")
-
-        if avatar_coords:
-            page.mouse.click(avatar_coords["x"], avatar_coords["y"])
-        else:
-            page.mouse.click(1885, 78)
-
-        page.wait_for_timeout(1500)
-        clicked_dropdown = page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('a, button, div, span'));
-            const target = els.find(el => {
-                const txt = (el.textContent || '').trim().toLowerCase();
-                return txt === 'earn credits' || txt === 'get free credits' || txt === 'free credits';
-            });
-            if (target) {
-                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                return true;
-            }
-            return false;
-        }""")
-        if clicked_dropdown:
-            page.wait_for_timeout(2500)
-            if page.evaluate("() => document.body && document.body.innerText.includes('Watch ad to earn credits')"):
-                return True
-
-        # Method 3: Client-side SPA route push to /earn-credits (preserves auth state without full reload)
-        page.evaluate("""() => {
-            const link = document.createElement('a');
-            link.href = '/earn-credits';
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-        }""")
-        page.wait_for_timeout(3000)
-
-    return page.evaluate("""() => document.body && document.body.innerText.includes('Watch ad to earn credits')""")
-
-
 def click_close_button(page):
-    print("--> Waiting for Ad 'Close' button to appear...")
+    print("--> Waiting for 'Close' button to appear...")
 
-    for attempt in range(12):
+    for attempt in range(15):
         force_unpause_videos(page)
         page.wait_for_timeout(1000)
 
-        closed = page.evaluate("""() => {
-            const allElements = Array.from(document.querySelectorAll('*'));
-            for (let el of allElements) {
-                const text = (el.textContent || '').trim();
-                if (text === 'Close' || text === 'close' || text === '×') {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width > 0 && rect.height > 0) {
-                        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }""")
-
-        if closed:
-            print(f"--> [SUCCESS] Clicked 'Close' button on overlay (attempt {attempt + 1})!")
-            page.wait_for_timeout(1000)
-            return True
-
         for frame in page.frames:
-            for sel in ["[aria-label*='close' i]", "text='Close'", "text='close'", "#dismiss-button", "button:has-text('Close')"]:
+            close_selectors = [
+                "text=/^close$/i",
+                "text='Close'",
+                "text='close'",
+                "#dismiss-button",
+                "[aria-label*='close' i]",
+                "[aria-label*='dismiss' i]",
+                "button:has-text('Close')",
+                "div:has-text('Close')"
+            ]
+            for sel in close_selectors:
                 try:
                     loc = frame.locator(sel)
-                    if loc.count() > 0 and loc.first.is_visible():
-                        loc.first.click(force=True)
-                        print(f"--> [SUCCESS] Frame locator '{sel}' clicked 'Close'!")
-                        page.wait_for_timeout(1000)
-                        return True
+                    if loc.count() > 0:
+                        for i in range(loc.count()):
+                            el = loc.nth(i)
+                            if el.is_visible():
+                                box = el.bounding_box()
+                                if box:
+                                    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                                else:
+                                    el.click(force=True)
+                                print(f"--> [SUCCESS] Frame locator '{sel}' clicked 'Close' (attempt {attempt + 1})!")
+                                page.wait_for_timeout(1000)
+                                return True
                 except Exception:
                     pass
 
-        if attempt >= 2:
-            top_right_coords = [(1515, 235), (1500, 235), (1520, 240)]
-            for cx, cy in top_right_coords:
+        try:
+            closed = page.evaluate("""() => {
+                function clickCloseInDoc(doc) {
+                    const allEls = Array.from(doc.querySelectorAll('*'));
+                    for (let el of allEls) {
+                        const txt = (el.textContent || '').trim().toLowerCase();
+                        const id = (el.id || '').toLowerCase();
+                        if (txt === 'close' || txt === '×' || id.includes('dismiss')) {
+                            const rect = el.getBoundingClientRect();
+                            if (rect.width > 0 && rect.height > 0) {
+                                el.click();
+                                el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
+
+                if (clickCloseInDoc(document)) return true;
+
+                const iframes = document.querySelectorAll('iframe');
+                for (let f of iframes) {
+                    try {
+                        if (f.contentDocument && clickCloseInDoc(f.contentDocument)) return true;
+                    } catch(e) {}
+                }
+                return false;
+            }""")
+            if closed:
+                print(f"--> [SUCCESS] JavaScript clicked 'Close' text (attempt {attempt + 1})!")
+                page.wait_for_timeout(1000)
+                return True
+        except Exception:
+            pass
+
+        if attempt >= 3:
+            coords = [(1515, 235), (1520, 240), (1500, 230), (1480, 240), (1540, 245)]
+            for cx, cy in coords:
                 try:
                     page.mouse.click(cx, cy)
-                    page.wait_for_timeout(300)
+                    page.wait_for_timeout(200)
                 except Exception:
                     pass
 
@@ -390,16 +207,20 @@ def click_close_button(page):
         except Exception:
             pass
 
-    print("--> [FORCE PURGE] Removing remaining ad modal overlays from DOM...")
-    page.evaluate("""() => {
-        const adModals = document.querySelectorAll('[class*="modal"], [class*="overlay"], [class*="dialog"]');
-        adModals.forEach(m => { try { m.remove(); } catch(e) {} });
-    }""")
-    return True
+    print("--> [RECOVERY] Ad overlay did not respond. Refreshing page to clear modal...")
+    try:
+        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
+        page.wait_for_timeout(1000)
+        return True
+    except Exception:
+        pass
+
+    return False
 
 
 def click_ok_button(page):
     page.wait_for_timeout(1000)
+    
     for _ in range(3):
         try:
             page.keyboard.press("Enter")
@@ -414,13 +235,15 @@ def click_ok_button(page):
                     for (let btn of buttons) {
                         const txt = btn.textContent ? btn.textContent.trim().toLowerCase() : '';
                         if ((txt === 'ok' || txt === 'claim' || txt === 'confirm' || txt === 'got it') && btn.offsetWidth > 0 && btn.offsetHeight > 0) {
-                            btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                            btn.click();
                             return true;
                         }
                     }
                     return false;
                 }
+
                 if (findOK(document)) return true;
+
                 const iframes = document.querySelectorAll('iframe');
                 for (let f of iframes) {
                     try {
@@ -461,48 +284,35 @@ def click_ok_button(page):
 
 def click_watch_ad(page):
     try:
-        dismiss_all_modals_and_checkin(page)
-        purge_popups(page)
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(2000)
+
+        btn = page.locator("div").filter(has_text="Watch ad to earn credits").get_by_text("Go Now").last
+        if btn.is_visible():
+            btn.scroll_into_view_if_needed()
+            page.wait_for_timeout(500)
+            btn.click(force=True)
 
         page.evaluate("""() => {
-            const el = Array.from(document.querySelectorAll('*')).find(
-                e => e.children.length === 0 && e.textContent.includes('Watch ad to earn credits')
+            const allElements = Array.from(document.querySelectorAll('*'));
+            const watchAdTitle = allElements.find(el =>
+                el.children.length === 0 && el.textContent.includes('Watch ad to earn credits')
             );
-            if (el) el.scrollIntoView({ block: 'center', inline: 'center' });
-        }""")
-        page.wait_for_timeout(800)
+            if (!watchAdTitle) return;
 
-        clicked = page.evaluate("""() => {
-            const elements = Array.from(document.querySelectorAll('*'));
-            const title = elements.find(el => el.children.length === 0 && el.textContent.includes('Watch ad to earn credits'));
-            if (!title) return false;
-
-            let card = title;
-            while (card && card.parentElement && !card.textContent.includes('Go Now')) {
+            let card = watchAdTitle;
+            while (card && card.parentElement && !card.textContent.includes('10 ads/day')) {
                 card = card.parentElement;
             }
-            if (!card) return false;
+            if (!card) card = watchAdTitle.closest('div');
+            if (!card) return;
 
-            const btn = Array.from(card.querySelectorAll('*')).find(
-                el => el.textContent && el.textContent.trim().toLowerCase() === 'go now'
+            const goNowBtn = Array.from(card.querySelectorAll('*')).find(el =>
+                el.textContent.trim().toLowerCase().includes('go now')
             );
-            if (btn) {
-                btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-                return true;
-            }
-            return false;
+            if (goNowBtn) goNowBtn.click();
         }""")
 
-        if clicked:
-            print("--> [CLICK] Watch Ad 'Go Now' clicked successfully via JavaScript!")
-
-        page.wait_for_timeout(1500)
-        if check_daily_limit_reached(page):
-            return "LIMIT_REACHED"
-
-        page.wait_for_timeout(2000)
-        dismiss_all_modals_and_checkin(page)
+        page.wait_for_timeout(3500)
 
         has_ad = page.evaluate("""() => {
             const googleFullscreen = document.querySelector('[id*="goog_fullscreen"], [src*="googleads"], [id*="google_ads"]');
@@ -510,7 +320,7 @@ def click_watch_ad(page):
             const activeModal = document.querySelector('div[role="dialog"], [class*="modal-open"], [class*="overlay"]');
             
             if (videoElement || googleFullscreen) return true;
-            if (activeModal && !activeModal.textContent.includes('Daily check-in')) {
+            if (activeModal) {
                 const rect = activeModal.getBoundingClientRect();
                 if (rect.width > 300 && rect.height > 300) return true;
             }
@@ -531,30 +341,81 @@ def process_single_account(page, account):
     email = account["email"]
     password = account["password"]
 
+    # Small jitter delay before starting login sequence
+    time.sleep(random.uniform(1.0, 3.0))
+
     print(f"--- Logging into: {email} ---")
-    page.goto("https://easemate.ai/", wait_until="domcontentloaded", timeout=25000)
-    page.wait_for_timeout(2000)
+    page.goto("https://easemate.ai/", wait_until="load")
+    page.wait_for_timeout(1500)
 
-    if not open_login_modal(page):
-        print(f"[{email}] ERROR: Could not open login modal.")
-        return "ERROR"
+    purge_popups(page)
+    page.wait_for_timeout(1000)
 
-    page.wait_for_selector("input[placeholder='Enter your email address']", timeout=10000)
-    page.fill("input[placeholder='Enter your email address']", email)
-    page.wait_for_timeout(600)
+    # Click Log In button in top navigation bar
+    try:
+        page.get_by_text("Log In", exact=True).first.click()
+    except Exception:
+        page.get_by_role("button", name="Log In").first.click()
+    page.wait_for_timeout(1200)
 
-    page.fill("input[placeholder='Enter your Password']", password)
-    page.wait_for_timeout(600)
+    # Click Continue with Email
+    try:
+        email_option = page.get_by_text("Continue with Email", exact=True)
+        if email_option.is_visible():
+            email_option.click()
+            page.wait_for_timeout(1000)
+    except Exception:
+        pass
 
-    page.get_by_role("button", name="Log in").last.click()
+    # Fill Email (case-insensitive placeholder matching)
+    email_input = page.locator("input[placeholder='Enter your email address' i]")
+    email_input.wait_for(state="visible", timeout=15000)
+    email_input.fill(email)
+    page.wait_for_timeout(1000)
+
+    # Check for instant Signature Limit Error right on Email input
+    try:
+        limit_err = page.locator("text=/signature limit exceeded/i")
+        if limit_err.count() > 0 and limit_err.first.is_visible():
+            print(f"[{email}] SIGNATURE LIMIT EXCEEDED on email field! Dropping account...")
+            return "LIMIT_REACHED"
+    except Exception:
+        pass
+
+    # Fill Password (FIXED: lowercase 'password' supported via case-insensitive selector)
+    password_input = page.locator("input[placeholder='Enter your password' i]")
+    password_input.wait_for(state="visible", timeout=15000)
+    password_input.fill(password)
+    page.wait_for_timeout(1000)
+
+    # Click Log In submit button inside the modal
+    try:
+        page.locator("button:has-text('Log In'), button:has-text('Log in')").last.click()
+    except Exception:
+        page.get_by_role("button", name="Log In").last.click()
     page.wait_for_timeout(4000)
 
-    # First try clicking 'Earn Credits' directly inside the Daily Check-in popup before dismissing it
-    if not ensure_on_earn_credits_page(page):
-        print(f"[{email}] ERROR: Could not load /earn-credits task list after login.")
-        return "ERROR"
+    # Check for Signature Limit Error post-login click
+    try:
+        limit_err = page.locator("text=/signature limit exceeded/i")
+        if limit_err.count() > 0 and limit_err.first.is_visible():
+            print(f"[{email}] SIGNATURE LIMIT EXCEEDED on submit! Dropping account...")
+            return "LIMIT_REACHED"
+    except Exception:
+        pass
 
-    page.mouse.wheel(0, 400)
+    # Close post-login popups (Daily Check-in / HappyWan banner)
+    purge_popups(page)
+    page.wait_for_timeout(1000)
+
+    print(f"[{email}] Navigating to Earn Credits page...")
+    page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
+    page.wait_for_timeout(3000)
+
+    purge_popups(page)
+    page.wait_for_timeout(1000)
+
+    page.mouse.wheel(0, 500)
     page.wait_for_timeout(1000)
 
     if check_daily_limit_reached(page):
@@ -565,21 +426,17 @@ def process_single_account(page, account):
     
     ad_started = False
     for attempt in range(3):
-        dismiss_all_modals_and_checkin(page)
         purge_popups(page)
         page.wait_for_timeout(1000)
 
-        result = click_watch_ad(page)
-        if result == "LIMIT_REACHED":
-            print(f"[{email}] LIMIT DETECTED from toast: 'You have used all your ad watch opportunities for today.'")
-            return "LIMIT_REACHED"
-        elif result is True:
+        if click_watch_ad(page):
             ad_started = True
             break
         
-        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Re-checking /earn-credits...")
-        ensure_on_earn_credits_page(page)
-        page.mouse.wheel(0, 400)
+        print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading page to retry...")
+        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
+        page.wait_for_timeout(3000)
+        page.mouse.wheel(0, 500)
 
     if not ad_started:
         print(f"[{email}] ERROR: Ad network served no ad for this account. Skipping to next account...")
@@ -619,6 +476,8 @@ def run_all_accounts():
 
     cycle_count = 1
     current_idx = 0
+
+    os.makedirs("videos", exist_ok=True)
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -669,13 +528,12 @@ def run_all_accounts():
             except Exception as e:
                 print(f"Error executing {email}: {e}")
                 status = "ERROR"
-            finally:
-                if current_context:
-                    current_context.close()
-                    current_context = None
+
+            context.close()
+            current_context = None
 
             if status == "LIMIT_REACHED":
-                print(f"--> [REMOVING ACCOUNT] {email} reached limit. Dropping from active batch.")
+                print(f"--> [REMOVING ACCOUNT] {email} reached limit/signature error. Dropping from active batch.")
                 active_batch.pop(current_idx)
 
                 if remaining_pool:
