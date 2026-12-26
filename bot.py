@@ -60,6 +60,7 @@ time.sleep(startup_delay)
 
 ACCOUNTS = [{"id": i + 1, "email": email, "password": email_password} for i, email in enumerate(SHARD_ASSIGNED_EMAILS)]
 TARGET_BATCH_SIZE = 15
+EARN_CREDITS_URL = "https://easemate.ai/earn-credits?exp=v2"
 
 
 def purge_popups(page):
@@ -223,7 +224,7 @@ def click_close_button(page):
 
     print("--> [RECOVERY] Ad overlay did not respond. Refreshing page to clear modal...")
     try:
-        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
+        page.goto(EARN_CREDITS_URL, wait_until="load")
         page.wait_for_timeout(1000)
         return True
     except Exception:
@@ -300,7 +301,7 @@ def click_watch_ad(page):
     try:
         # Ensure we are actually on the Earn Credits page first
         if "earn-credits" not in page.url:
-            page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="domcontentloaded")
+            page.goto(EARN_CREDITS_URL, wait_until="domcontentloaded")
             page.wait_for_timeout(3000)
 
         purge_popups(page)
@@ -413,7 +414,7 @@ def process_single_account(page, account):
     except Exception:
         page.get_by_role("button", name="Log In").last.click()
 
-    # Wait for login to actually finish (credit badge or avatar appears)
+    # Wait for login to actually finish
     page.wait_for_timeout(5000)
 
     # Check for Signature Limit Error post-login click
@@ -431,7 +432,7 @@ def process_single_account(page, account):
 
     print(f"[{email}] Navigating to Earn Credits page...")
     for _ in range(3):
-        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="domcontentloaded")
+        page.goto(EARN_CREDITS_URL, wait_until="domcontentloaded")
         page.wait_for_timeout(3000)
         if "earn-credits" in page.url:
             break
@@ -459,7 +460,7 @@ def process_single_account(page, account):
             break
 
         print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading page to retry...")
-        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
+        page.goto(EARN_CREDITS_URL, wait_until="load")
         page.wait_for_timeout(3000)
         page.mouse.wheel(0, 500)
 
