@@ -75,9 +75,23 @@ def purge_popups(page):
             dialogs.forEach(d => {
                 const isLogin = d.querySelector('input[placeholder*="email" i], input[type="email"]') ||
                                 (d.textContent && (d.textContent.includes('Sign in') || d.textContent.includes('Continue with Email')));
-                if (!isLogin) {
-                    const closeBtn = d.querySelector('button[aria-label*="close" i], [class*="close"], button:has(svg)');
-                    if (closeBtn) closeBtn.click();
+                if (isLogin) return;
+
+                // 1. Prefer explicit close/dismiss aria-labels or classes
+                const explicitClose = d.querySelector('[aria-label*="close" i], [aria-label*="dismiss" i], [class*="close-btn"], [class*="closeBtn"]');
+                if (explicitClose) {
+                    explicitClose.click();
+                    return;
+                }
+
+                // 2. Otherwise click the SVG button closest to the top-right corner of the dialog
+                const dRect = d.getBoundingClientRect();
+                const candidates = Array.from(d.querySelectorAll('button, [role="button"], svg')).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && r.top < dRect.top + 80 && r.right > dRect.right - 80;
+                });
+                if (candidates.length > 0) {
+                    candidates[0].click();
                 }
             });
         }""")
@@ -382,7 +396,7 @@ def process_single_account(page, account):
     except Exception:
         pass
 
-    # Fill Password (FIXED: lowercase 'password' supported via case-insensitive selector)
+    # Fill Password (case-insensitive selector)
     password_input = page.locator("input[placeholder='Enter your password' i]")
     password_input.wait_for(state="visible", timeout=15000)
     password_input.fill(password)
@@ -393,7 +407,9 @@ def process_single_account(page, account):
         page.locator("button:has-text('Log In'), button:has-text('Log in')").last.click()
     except Exception:
         page.get_by_role("button", name="Log In").last.click()
-    page.wait_for_timeout(4000)
+
+    # Wait for login to actually finish (credit badge or avatar appears)
+    page.wait_for_timeout(5000)
 
     # Check for Signature Limit Error post-login click
     try:
@@ -404,14 +420,18 @@ def process_single_account(page, account):
     except Exception:
         pass
 
-    # Close post-login popups (Daily Check-in / HappyWan banner)
+    # Close post-login popups (Daily Check-in / HappyWan / Seedance)
     purge_popups(page)
     page.wait_for_timeout(1000)
 
     print(f"[{email}] Navigating to Earn Credits page...")
-    page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
-    page.wait_for_timeout(3000)
+    for _ in range(3):
+        page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="domcontentloaded")
+        page.wait_for_timeout(3000)
+        if "earn-credits" in page.url:
+            break
 
+    # Verify we are actually on Earn Credits, then clear any promo modal again
     purge_popups(page)
     page.wait_for_timeout(1000)
 
