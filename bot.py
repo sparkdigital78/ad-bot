@@ -234,7 +234,7 @@ def click_close_button(page):
 
 def click_ok_button(page):
     page.wait_for_timeout(1000)
-    
+
     for _ in range(3):
         try:
             page.keyboard.press("Enter")
@@ -293,12 +293,18 @@ def click_ok_button(page):
                     pass
         page.wait_for_timeout(800)
 
-    return True
+    return False
 
 
 def click_watch_ad(page):
     try:
-        page.wait_for_timeout(2000)
+        # Ensure we are actually on the Earn Credits page first
+        if "earn-credits" not in page.url:
+            page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="domcontentloaded")
+            page.wait_for_timeout(3000)
+
+        purge_popups(page)
+        page.wait_for_timeout(1000)
 
         btn = page.locator("div").filter(has_text="Watch ad to earn credits").get_by_text("Go Now").last
         if btn.is_visible():
@@ -326,18 +332,17 @@ def click_watch_ad(page):
             if (goNowBtn) goNowBtn.click();
         }""")
 
-        page.wait_for_timeout(3500)
+        page.wait_for_timeout(4000)
 
+        # STRICT CHECK: Only count as an ad if a real ad iframe/element or video exists
         has_ad = page.evaluate("""() => {
-            const googleFullscreen = document.querySelector('[id*="goog_fullscreen"], [src*="googleads"], [id*="google_ads"]');
+            const googleFullscreen = document.querySelector('#goog_fullscreen_ad, [id*="goog_fullscreen"], iframe[src*="googleads"], iframe[id*="google_ads"], iframe[name*="google_ads"]');
             const videoElement = document.querySelector('video');
-            const activeModal = document.querySelector('div[role="dialog"], [class*="modal-open"], [class*="overlay"]');
-            
-            if (videoElement || googleFullscreen) return true;
-            if (activeModal) {
-                const rect = activeModal.getBoundingClientRect();
-                if (rect.width > 300 && rect.height > 300) return true;
-            }
+            if (googleFullscreen || videoElement) return true;
+
+            const bodyText = document.body ? document.body.innerText : '';
+            if (bodyText.includes('Skip Reward')) return true;
+
             return false;
         }""")
 
@@ -443,7 +448,7 @@ def process_single_account(page, account):
         return "LIMIT_REACHED"
 
     print(f"[{email}] Starting ad task...")
-    
+
     ad_started = False
     for attempt in range(3):
         purge_popups(page)
@@ -452,7 +457,7 @@ def process_single_account(page, account):
         if click_watch_ad(page):
             ad_started = True
             break
-        
+
         print(f"[{email}] Warning: Ad failed to launch (attempt {attempt + 1}/3). Reloading page to retry...")
         page.goto("https://easemate.ai/earn-credits?tag=ai", wait_until="load")
         page.wait_for_timeout(3000)
@@ -478,11 +483,15 @@ def process_single_account(page, account):
     click_close_button(page)
 
     page.wait_for_timeout(1000)
-    click_ok_button(page)
+    claimed = click_ok_button(page)
     page.wait_for_timeout(2000)
 
-    print(f"[{email}] SUCCESS: Ad cycle completed and reward claimed!")
-    return "SUCCESS"
+    if claimed:
+        print(f"[{email}] SUCCESS: Ad cycle completed and reward claimed!")
+        return "SUCCESS"
+    else:
+        print(f"[{email}] WARNING: Ad closed, but no 'OK' reward popup appeared.")
+        return "ERROR"
 
 
 def run_all_accounts():
@@ -538,7 +547,7 @@ def run_all_accounts():
                 record_video_size={"width": 1920, "height": 1080},
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
             )
-            
+
             page = context.new_page()
             page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
             current_context = context
