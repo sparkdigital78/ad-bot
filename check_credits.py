@@ -95,14 +95,12 @@ def login_account(page, email, password):
     page.wait_for_timeout(2000)
     dismiss_overlays(page, keep_login=True)
 
-    email_selector = "input[placeholder='Enter your email address']"
-    password_selector = "input[placeholder='Enter your Password']"
+    email_selector = "input[placeholder='Enter your email address'], input[type='email'], input[placeholder*='email' i]"
 
     for attempt in range(4):
-        if page.locator(email_selector).is_visible():
+        if page.locator(email_selector).first.is_visible():
             break
 
-        # Try clicking native 'Log In' / 'Log in' / 'Sign in' button first
         clicked = False
         for text_opt in ["Log In", "Log in", "Sign In", "Sign in"]:
             try:
@@ -131,7 +129,7 @@ def login_account(page, email, password):
             email_btn.first.click(force=True)
             page.wait_for_timeout(1200)
 
-        if not page.locator(email_selector).is_visible() and attempt == 1:
+        if not page.locator(email_selector).first.is_visible() and attempt == 1:
             try:
                 page.goto("https://easemate.ai/dashboard", wait_until="networkidle", timeout=20000)
             except Exception:
@@ -139,21 +137,38 @@ def login_account(page, email, password):
             page.wait_for_timeout(2000)
             dismiss_overlays(page, keep_login=True)
 
-    if not page.locator(email_selector).is_visible():
+    email_loc = page.locator(email_selector).first
+    if not email_loc.is_visible():
         return False, "LOGIN_FAIL"
 
-    page.locator(email_selector).fill(email)
-    page.locator(email_selector).dispatch_event("input")
-    page.locator(email_selector).dispatch_event("change")
-    page.wait_for_timeout(400)
+    email_loc.fill(email, timeout=10000)
+    email_loc.dispatch_event("input")
+    email_loc.dispatch_event("change")
+    page.wait_for_timeout(500)
 
-    page.locator(password_selector).fill(password)
-    page.locator(password_selector).dispatch_event("input")
-    page.locator(password_selector).dispatch_event("change")
+    # Check for password field generically (ignores placeholder capitalization)
+    pass_locator = page.locator("input[type='password'], input[placeholder*='password' i]").first
+
+    # If password field isn't visible yet (2-step login), click Continue / Next
+    if not pass_locator.is_visible():
+        page.evaluate("""() => {
+            const btns = Array.from(document.querySelectorAll('button, div[role="button"]'));
+            const nextBtn = btns.find(b => {
+                const txt = (b.textContent || '').trim().toLowerCase();
+                return txt === 'continue' || txt === 'next';
+            });
+            if (nextBtn) nextBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        }""")
+        page.wait_for_timeout(1500)
+
+    pass_locator.wait_for(state="visible", timeout=10000)
+    pass_locator.fill(password, timeout=10000)
+    pass_locator.dispatch_event("input")
+    pass_locator.dispatch_event("change")
     page.wait_for_timeout(400)
 
     submitted = page.evaluate("""() => {
-        const passInput = document.querySelector("input[placeholder='Enter your Password']");
+        const passInput = document.querySelector("input[type='password'], input[placeholder*='password' i]");
         if (!passInput) return false;
         const container = passInput.closest('form') || passInput.closest('div[role="dialog"], [class*="modal"]');
         if (!container) return false;
@@ -179,7 +194,7 @@ def login_account(page, email, password):
     if has_auth_error:
         return False, "BAD_LOGIN"
 
-    if page.locator(email_selector).is_visible():
+    if email_loc.is_visible():
         dismiss_overlays(page, keep_login=False)
         page.keyboard.press("Escape")
         page.wait_for_timeout(1000)
