@@ -2,7 +2,6 @@ import os
 import time
 import signal
 import sys
-from datetime import datetime
 from playwright.sync_api import sync_playwright
 
 current_context = None
@@ -59,7 +58,7 @@ def log_result(adv_credits, email):
 
 
 def dismiss_overlays(page, keep_login=True):
-    """Clears Daily Check-in, AI Agent promo modals, and backdrops."""
+    """Clears Daily Check-in, AI Agent, Nano Banana 3 promos, and backdrops."""
     try:
         page.evaluate("""(keepLogin) => {
             const modals = Array.from(document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="popup"]'));
@@ -68,6 +67,7 @@ def dismiss_overlays(page, keep_login=True):
                                 (m.textContent && m.textContent.includes('Sign in to EaseMate'));
                 if (keepLogin && isLogin) return;
 
+                // Keep the profile credit dropdown open if already visible
                 if (m.textContent && m.textContent.includes('Advanced Credits') && m.textContent.includes('Free Credits')) return;
 
                 const closeBtn = m.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
@@ -89,14 +89,14 @@ def dismiss_overlays(page, keep_login=True):
 
 def login_account(page, email, password):
     """Opens login modal, enters credentials, submits, and verifies login succeeded."""
-    page.goto("https://easemate.ai/", wait_until="networkidle", timeout=25000)
-    page.wait_for_timeout(1500)
+    page.goto("https://easemate.ai/", wait_until="domcontentloaded", timeout=25000)
+    page.wait_for_timeout(2000)
     dismiss_overlays(page, keep_login=True)
 
     email_selector = "input[placeholder='Enter your email address']"
     password_selector = "input[placeholder='Enter your Password']"
 
-    for _ in range(3):
+    for _ in range(4):
         if page.locator(email_selector).is_visible():
             break
 
@@ -116,7 +116,7 @@ def login_account(page, email, password):
             page.wait_for_timeout(1000)
 
     if not page.locator(email_selector).is_visible():
-        return False, "LOGIN_FAILED"
+        return False, "LOGIN_FAIL"
 
     page.locator(email_selector).fill(email)
     page.locator(email_selector).dispatch_event("input")
@@ -153,7 +153,7 @@ def login_account(page, email, password):
         return txt.includes('incorrect password') || txt.includes('account does not exist') || txt.includes('invalid email');
     }""")
     if has_auth_error:
-        return False, "INVALID_LOGIN"
+        return False, "BAD_LOGIN"
 
     if page.locator(email_selector).is_visible():
         dismiss_overlays(page, keep_login=False)
@@ -200,7 +200,7 @@ def read_credits_from_dom(page):
 
 
 def extract_advanced_credits(page):
-    """Clears delayed promo modals and opens the top-right avatar to read Advanced Credits."""
+    """Clears delayed promo modals on /dashboard and opens the top-right profile avatar."""
     for _ in range(3):
         dismiss_overlays(page, keep_login=False)
         page.wait_for_timeout(1000)
@@ -208,20 +208,14 @@ def extract_advanced_credits(page):
     for _ in range(3):
         dismiss_overlays(page, keep_login=False)
 
+        # Locate the rightmost circular avatar icon in the top header bar (works on both /dashboard and /)
         avatar_coords = page.evaluate("""() => {
-            const dashBtn = Array.from(document.querySelectorAll('a, button, div, span')).find(
-                el => (el.textContent || '').trim() === 'Dashboard' && el.getBoundingClientRect().width > 0
-            );
-            if (!dashBtn) return null;
-
-            const dashRect = dashBtn.getBoundingClientRect();
             const allEls = Array.from(document.querySelectorAll('header *, nav *, div, button, img, span'));
             const candidates = allEls.filter(el => {
                 const r = el.getBoundingClientRect();
-                return r.width >= 24 && r.width <= 60 &&
-                       r.height >= 24 && r.height <= 60 &&
-                       r.left > dashRect.right &&
-                       Math.abs(r.top - dashRect.top) < 25;
+                return r.width >= 26 && r.width <= 60 &&
+                       r.height >= 26 && r.height <= 60 &&
+                       r.left > 1750 && r.top < 120;
             });
 
             if (candidates.length > 0) {
@@ -237,17 +231,10 @@ def extract_advanced_credits(page):
             page.wait_for_timeout(400)
             page.mouse.click(avatar_coords["x"], avatar_coords["y"])
         else:
-            dash_loc = page.get_by_text("Dashboard", exact=True).first
-            if dash_loc.is_visible():
-                box = dash_loc.bounding_box()
-                if box:
-                    tx = box["x"] + box["width"] + 28
-                    ty = box["y"] + box["height"] / 2
-                    page.mouse.move(tx, ty)
-                    page.wait_for_timeout(400)
-                    page.mouse.click(tx, ty)
-            else:
-                page.mouse.click(1882, 72)
+            # Fallback coordinate for the circular profile badge on /dashboard (1920x1080)
+            page.mouse.move(1885, 78)
+            page.wait_for_timeout(400)
+            page.mouse.click(1885, 78)
 
         page.wait_for_timeout(1800)
         dismiss_overlays(page, keep_login=False)
@@ -255,21 +242,6 @@ def extract_advanced_credits(page):
         data = read_credits_from_dom(page)
         if data["found"]:
             return data
-
-    page.goto("https://easemate.ai/earn-credits", wait_until="networkidle", timeout=20000)
-    page.wait_for_timeout(2000)
-    dismiss_overlays(page, keep_login=False)
-
-    dash_loc = page.get_by_text("Dashboard", exact=True).first
-    if dash_loc.is_visible():
-        box = dash_loc.bounding_box()
-        if box:
-            tx = box["x"] + box["width"] + 28
-            ty = box["y"] + box["height"] / 2
-            page.mouse.move(tx, ty)
-            page.wait_for_timeout(400)
-            page.mouse.click(tx, ty)
-            page.wait_for_timeout(1800)
 
     return read_credits_from_dom(page)
 
@@ -343,4 +315,3 @@ def run_credit_check():
 
 if __name__ == "__main__":
     run_credit_check()
-    
