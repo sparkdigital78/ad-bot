@@ -67,7 +67,6 @@ def dismiss_overlays(page, keep_login=True):
                                 (m.textContent && m.textContent.includes('Sign in to EaseMate'));
                 if (keepLogin && isLogin) return;
 
-                // Keep the profile credit dropdown open if already visible
                 if (m.textContent && m.textContent.includes('Advanced Credits') && m.textContent.includes('Free Credits')) return;
 
                 const closeBtn = m.querySelector('button, [class*="close"], svg, i, [aria-label*="close" i]');
@@ -88,32 +87,57 @@ def dismiss_overlays(page, keep_login=True):
 
 
 def login_account(page, email, password):
-    """Opens login modal, enters credentials, submits, and verifies login succeeded."""
-    page.goto("https://easemate.ai/", wait_until="domcontentloaded", timeout=25000)
+    """Opens login modal after full page hydration, enters credentials, and verifies login."""
+    try:
+        page.goto("https://easemate.ai/", wait_until="networkidle", timeout=25000)
+    except Exception:
+        page.goto("https://easemate.ai/", wait_until="load", timeout=25000)
     page.wait_for_timeout(2000)
     dismiss_overlays(page, keep_login=True)
 
     email_selector = "input[placeholder='Enter your email address']"
     password_selector = "input[placeholder='Enter your Password']"
 
-    for _ in range(4):
+    for attempt in range(4):
         if page.locator(email_selector).is_visible():
             break
 
-        page.evaluate("""() => {
-            const els = Array.from(document.querySelectorAll('button, a, div, span'));
-            const btn = els.find(e => {
-                const txt = (e.textContent || '').trim();
-                return txt === 'Log In' || txt === 'Log in' || txt === 'Sign In' || txt === 'Sign in';
-            });
-            if (btn) btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-        }""")
-        page.wait_for_timeout(1500)
+        # Try clicking native 'Log In' / 'Log in' / 'Sign in' button first
+        clicked = False
+        for text_opt in ["Log In", "Log in", "Sign In", "Sign in"]:
+            try:
+                loc = page.get_by_text(text_opt, exact=True).first
+                if loc.is_visible():
+                    loc.click(force=True)
+                    clicked = True
+                    break
+            except Exception:
+                pass
+
+        if not clicked:
+            page.evaluate("""() => {
+                const els = Array.from(document.querySelectorAll('button, a, div, span'));
+                const btn = els.find(e => {
+                    const txt = (e.textContent || '').trim();
+                    return txt === 'Log In' || txt === 'Log in' || txt === 'Sign In' || txt === 'Sign in';
+                });
+                if (btn) btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            }""")
+
+        page.wait_for_timeout(2000)
 
         email_btn = page.locator("text='Continue with Email'")
         if email_btn.count() > 0 and email_btn.first.is_visible():
             email_btn.first.click(force=True)
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(1200)
+
+        if not page.locator(email_selector).is_visible() and attempt == 1:
+            try:
+                page.goto("https://easemate.ai/dashboard", wait_until="networkidle", timeout=20000)
+            except Exception:
+                pass
+            page.wait_for_timeout(2000)
+            dismiss_overlays(page, keep_login=True)
 
     if not page.locator(email_selector).is_visible():
         return False, "LOGIN_FAIL"
@@ -208,7 +232,6 @@ def extract_advanced_credits(page):
     for _ in range(3):
         dismiss_overlays(page, keep_login=False)
 
-        # Locate the rightmost circular avatar icon in the top header bar (works on both /dashboard and /)
         avatar_coords = page.evaluate("""() => {
             const allEls = Array.from(document.querySelectorAll('header *, nav *, div, button, img, span'));
             const candidates = allEls.filter(el => {
@@ -231,7 +254,6 @@ def extract_advanced_credits(page):
             page.wait_for_timeout(400)
             page.mouse.click(avatar_coords["x"], avatar_coords["y"])
         else:
-            # Fallback coordinate for the circular profile badge on /dashboard (1920x1080)
             page.mouse.move(1885, 78)
             page.wait_for_timeout(400)
             page.mouse.click(1885, 78)
